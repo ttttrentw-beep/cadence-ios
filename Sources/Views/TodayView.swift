@@ -192,7 +192,7 @@ struct TodayView: View {
     private var statStrip: some View {
         let doneCount = scheduledForDay.filter { store.isCompleted($0.id, dateIso: selectedDateIso) }.count
         let score = CadenceAnalytics.compute30DayConsistency(state: store.state)
-        let lockedCount = store.state.appBlocks.filter { $0.enabled && !$0.requiredHabitId.isEmpty && !store.isCompleted($0.requiredHabitId) }.count
+        let lockedCount = store.state.appBlocks.filter { $0.enabled && store.activeBlockReason(for: $0) != nil }.count
         return HStack(spacing: 10) {
             miniStat("Done", "\(doneCount)/\(scheduledForDay.count)", highlight: false)
             miniStat("30d Score", store.state.checkIns.isEmpty ? "—" : "\(score)%", highlight: !store.state.checkIns.isEmpty)

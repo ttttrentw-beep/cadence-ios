@@ -10,6 +10,8 @@ struct ActiveBlockOverlayTarget: Identifiable {
     let habitId: String
     let passExpired: Bool
     let startInProof: Bool
+    let blockReason: BlockReason?
+    var isPreview: Bool = false
 }
 
 @MainActor
@@ -139,6 +141,8 @@ final class CadenceStore: ObservableObject {
         }
     }
 
+    // MARK: - Persistence & Rollover
+
     private func mutate(_ transform: (inout CadenceState) -> Void) {
         let prev = state
         var next = prev
@@ -175,6 +179,7 @@ final class CadenceStore: ObservableObject {
                 var copy = r
                 copy.blockedAttemptsToday = 0
                 copy.tempPassUntilEpochMs = 0
+                copy.usedTodayMs = 0
                 return copy
             }
         }
@@ -217,6 +222,8 @@ final class CadenceStore: ObservableObject {
             pendingRankUp = tier
         }
     }
+
+    // MARK: - Cloud Account & Sync
 
     func saveCloudAccount(userId: String, token: String, username: String, displayName: String) {
         let cleanHandle = username.hasPrefix("@") ? username : "@\(username)"
@@ -264,8 +271,10 @@ final class CadenceStore: ObservableObject {
         }
     }
 
+    // MARK: - Active-Lock Tamper Protection & Deep-Link App Blocker
+
     func lockedAppNamesForHabit(_ habitId: String) -> [String] {
-        state.appBlocks.filter { $0.enabled && $0.requiredHabitId == habitId }.map { $0.appName }
+        state.appBlocks.filter { $0.enabled && $0.blockMode.usesHabit && $0.requiredHabitId == habitId }.map { $0.appName }
     }
 
     func hasActiveLockOverride() -> Bool {
@@ -280,19 +289,93 @@ final class CadenceStore: ObservableObject {
 
     func isAppRuleActivelyLocked(_ appKey: String) -> Bool {
         if hasActiveLockOverride() { return false }
-        guard let rule = state.appBlocks.first(where: { $0.appKey == appKey }),
-              rule.enabled, !rule.requiredHabitId.isEmpty,
-              state.habits.contains(where: { $0.id == rule.requiredHabitId }) else { return false }
-        return !isCompleted(rule.requiredHabitId, dateIso: todayIso())
+        guard let rule = state.appBlocks.first(where: { $0.appKey == appKey }), rule.enabled else { return false }
+        if rule.blockMode == .alwaysBan || rule.blockMode.usesDailyLimit { return true }
+        if rule.blockMode.usesHabit {
+            guard !rule.requiredHabitId.isEmpty,
+                  state.habits.contains(where: { $0.id == rule.requiredHabitId }) else { return false }
+            return !isCompleted(rule.requiredHabitId, dateIso: todayIso())
+        }
+        return false
     }
 
     func hasAnyActiveAppLock() -> Bool {
         if hasActiveLockOverride() { return false }
-        return state.appBlocks.contains { r in
-            r.enabled && !r.requiredHabitId.isEmpty &&
-            state.habits.contains(where: { $0.id == r.requiredHabitId }) &&
-            !isCompleted(r.requiredHabitId, dateIso: todayIso())
+        return state.appBlocks.contains { r in isAppRuleActivelyLocked(r.appKey) }
+    }
+
+    func remainingDailyLimitMs(_ rule: AppBlockRule) -> Int64 {
+        guard rule.blockMode.usesDailyLimit else { return Int64.max }
+        let limitMs = Int64(max(1, min(360, rule.dailyLimitMinutes))) * 60_000
+        return max(0, limitMs - rule.usedTodayMs)
+    }
+
+    func activeBlockReason(for rule: AppBlockRule, now: Int64? = nil) -> BlockReason? {
+        guard rule.enabled else { return nil }
+        let ts = now ?? nowMs()
+        if rule.blockMode == .alwaysBan { return .alwaysBanned }
+        if rule.blockMode.usesDailyLimit && remainingDailyLimitMs(rule) <= 0 {
+            if rule.tempPassUntilEpochMs > ts { return nil }
+            return .dailyLimitReached
         }
+        if rule.blockMode.usesHabit {
+            if !rule.requiredHabitId.isEmpty,
+               state.habits.contains(where: { $0.id == rule.requiredHabitId }),
+               !isCompleted(rule.requiredHabitId, dateIso: todayIso()) {
+                if rule.tempPassUntilEpochMs > ts { return nil }
+                return .habitIncomplete
+            }
+        }
+        return nil
+    }
+
+    func startDailyBudgetSession(appKey: String, minutes: Int) -> Bool {
+        guard let rule = state.appBlocks.first(where: { $0.appKey == appKey }),
+              rule.blockMode.usesDailyLimit else { return false }
+        let remMins = Int(remainingDailyLimitMs(rule) / 60_000)
+        guard remMins > 0 else { return false }
+        let grant = max(1, min(minutes, remMins))
+        let addMs = Int64(grant) * 60_000
+        let expiresAt = nowMs() + addMs
+        mutate { st in
+            st.appBlocks = st.appBlocks.map { r in
+                var copy = r
+                if copy.appKey == appKey {
+                    copy.usedTodayMs += addMs
+                    copy.tempPassUntilEpochMs = expiresAt
+                }
+                return copy
+            }
+        }
+        let habitName = state.habits.first(where: { $0.id == rule.requiredHabitId })?.name ?? "your daily cap"
+        schedulePassExpiryNotification(appName: rule.appName, habitName: habitName, minutes: grant)
+        return true
+    }
+
+    @discardableResult
+    func updateAppBlockPolicy(appKey: String, blockMode: AppBlockMode? = nil, dailyLimitMinutes: Int? = nil) -> Bool {
+        guard let existing = state.appBlocks.first(where: { $0.appKey == appKey }) else { return false }
+        let nextMode = blockMode ?? existing.blockMode
+        let nextLimit = max(5, min(360, dailyLimitMinutes ?? existing.dailyLimitMinutes))
+        if isAppRuleActivelyLocked(appKey) {
+            let weakening = nextMode.strictRank < existing.blockMode.strictRank ||
+                (existing.blockMode == .timeLimitOnly && nextMode == .habitOnly && isCompleted(existing.requiredHabitId))
+            let raising = existing.blockMode.usesDailyLimit && nextMode.usesDailyLimit && nextLimit > existing.dailyLimitMinutes
+            if weakening || raising { return false }
+        }
+        mutate { st in
+            let fallback = st.habits.first?.id ?? ""
+            st.appBlocks = st.appBlocks.map { r in
+                var copy = r
+                if copy.appKey == appKey {
+                    copy.blockMode = nextMode
+                    copy.dailyLimitMinutes = nextLimit
+                    if copy.requiredHabitId.isEmpty { copy.requiredHabitId = fallback }
+                }
+                return copy
+            }
+        }
+        return true
     }
 
     func requiresProofToComplete(_ habitId: String, dateIso: String? = nil) -> Bool {
@@ -315,27 +398,17 @@ final class CadenceStore: ObservableObject {
             let rule = state.appBlocks.first(where: {
                 $0.appKey.lowercased() == rawApp || $0.appName.lowercased() == rawApp
             })
-            guard let rule, rule.enabled, !rule.requiredHabitId.isEmpty else { return }
+            guard let rule, rule.enabled else { return }
             let now = nowMs()
-            let done = isCompleted(rule.requiredHabitId, dateIso: todayIso())
-            let passActive = rule.tempPassUntilEpochMs > now
-            if done || passActive {
-                activeBlockOverlay = ActiveBlockOverlayTarget(
-                    appKey: rule.appKey,
-                    appName: rule.appName,
-                    urlScheme: rule.urlScheme,
-                    habitId: rule.requiredHabitId,
-                    passExpired: false,
-                    startInProof: false
-                )
-                return
-            }
-            let justExpired = rule.tempPassUntilEpochMs > 0 && rule.tempPassUntilEpochMs <= now
-            mutate { st in
-                st.appBlocks = st.appBlocks.map { r in
-                    var copy = r
-                    if copy.appKey == rule.appKey { copy.blockedAttemptsToday += 1 }
-                    return copy
+            let reason = activeBlockReason(for: rule, now: now)
+            let justExpired = reason == .habitIncomplete && rule.tempPassUntilEpochMs > 0 && rule.tempPassUntilEpochMs <= now
+            if reason != nil {
+                mutate { st in
+                    st.appBlocks = st.appBlocks.map { r in
+                        var copy = r
+                        if copy.appKey == rule.appKey { copy.blockedAttemptsToday += 1 }
+                        return copy
+                    }
                 }
             }
             activeBlockOverlay = ActiveBlockOverlayTarget(
@@ -344,7 +417,8 @@ final class CadenceStore: ObservableObject {
                 urlScheme: rule.urlScheme,
                 habitId: rule.requiredHabitId,
                 passExpired: justExpired,
-                startInProof: false
+                startInProof: false,
+                blockReason: reason
             )
         }
     }
@@ -369,8 +443,10 @@ final class CadenceStore: ObservableObject {
             st.activityFeed = Array((["Started \(mins)m pass for \(appName) (\(leftAfter)/\(st.guardConfig.dailyBreakPassLimit) left)"] + st.activityFeed).prefix(15))
         }
 
+        // Schedule local notification when 5-min pass expires
         schedulePassExpiryNotification(appName: appName, habitName: habitName, minutes: mins)
 
+        // Social accountability ping to cloud friends
         if state.guardConfig.notifyFriendsOnBreakPass && !state.cloud.token.isEmpty {
             let token = state.cloud.token
             let limit = state.guardConfig.dailyBreakPassLimit
@@ -417,6 +493,8 @@ final class CadenceStore: ObservableObject {
             st.activityFeed = Array((["Cheered \(friendName) (+10 XP)"] + st.activityFeed).prefix(15))
         }
     }
+
+    // MARK: - Proof-Verified Completion & Habit Operations
 
     func completeHabitWithProof(
         habitId: String,
@@ -705,7 +783,7 @@ final class CadenceStore: ObservableObject {
                 var copy = r
                 if copy.requiredHabitId == habitId {
                     if fallback.isEmpty {
-                        copy.enabled = false
+                        if copy.blockMode.usesHabit { copy.enabled = false }
                         copy.requiredHabitId = ""
                     } else {
                         copy.requiredHabitId = fallback
@@ -724,6 +802,8 @@ final class CadenceStore: ObservableObject {
             addHabit(name: h.name, type: h.type, target: h.target, unit: h.unit, bucket: h.bucket, schedule: h.schedule)
         }
     }
+
+    // MARK: - Shield & Guard Settings
 
     @discardableResult
     func toggleAppBlock(_ appKey: String) -> Bool {
@@ -802,7 +882,7 @@ final class CadenceStore: ObservableObject {
 
     func grantTemporaryLockOverride(method: String, durationMinutes: Int = 3) {
         let untilMs = nowMs() + Int64(durationMinutes * 60_000)
-        let lockedApps = state.appBlocks.filter { $0.enabled && !$0.requiredHabitId.isEmpty && !isCompleted($0.requiredHabitId) }.map { $0.appName }
+        let lockedApps = state.appBlocks.filter { isAppRuleActivelyLocked($0.appKey) }.map { $0.appName }
         mutate { st in
             st.guardConfig.lockOverrideUntilEpochMs = untilMs
             st.guardConfig.unlockRequestedAtMs = 0
@@ -891,7 +971,7 @@ final class CadenceStore: ObservableObject {
 
     func exportJsonBackup() -> String {
         var safe = state
-        safe.cloud.token = ""
+        safe.cloud.token = "" // never leak per-device auth token
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? enc.encode(safe) else { return "{}" }

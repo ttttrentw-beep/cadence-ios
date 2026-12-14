@@ -76,34 +76,45 @@ struct ShieldView: View {
 
     private var appBlocksSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Block apps until habit is proved")
+            Text("Ban 24/7, daily limits, or habit-gated")
                 .font(.headline)
 
             ForEach(store.state.appBlocks) { rule in
                 let habit = store.state.habits.first(where: { $0.id == rule.requiredHabitId })
-                let unlocked = habit == nil || store.isCompleted(habit!.id)
-                let passLeftMs = max(0, rule.tempPassUntilEpochMs - store.nowMs())
-                let isLockedNow = rule.enabled && !unlocked && passLeftMs == 0
+                let reason = store.activeBlockReason(for: rule)
+                let isBanned = rule.enabled && rule.blockMode == .alwaysBan
+                let usedMins = Int(rule.usedTodayMs / 60_000)
+                let limitMins = max(5, rule.dailyLimitMinutes)
+                let limitHit = rule.enabled && rule.blockMode.usesDailyLimit && usedMins >= limitMins
+                let isLockedNow = reason != nil
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Image(systemName: isLockedNow ? "lock.fill" : "lock.open.fill")
-                            .foregroundColor(isLockedNow ? Color.cadenceTertiary : Color.cadencePrimary)
+                        Image(systemName: isBanned ? "nosign" : (isLockedNow ? "lock.fill" : "lock.open.fill"))
+                            .foregroundColor(isBanned || limitHit ? .red : (isLockedNow ? Color.cadenceTertiary : Color.cadencePrimary))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(rule.appName).font(.subheadline.bold())
                             Text(
                                 !rule.enabled ? "Rule paused" :
-                                habit == nil ? "Add a habit on Today first" :
-                                passLeftMs > 0 ? "Break pass active · \(passLeftMs / 60_000)m left" :
-                                isLockedNow ? "Locked until: \(habit!.name)" : "Unlocked for today"
+                                isBanned ? "Outright banned 24/7" :
+                                limitHit ? "Daily limit reached (\(usedMins)/\(limitMins)m)" :
+                                rule.blockMode == .timeLimitOnly ? "Daily limit: \(usedMins)/\(limitMins)m used today" :
+                                habit == nil ? "Pick a habit or switch to Ban / Time limit" :
+                                reason == .habitIncomplete && rule.blockMode == .habitAndLimit ? "Locked until \(habit!.name) · then \(limitMins)m/day cap" :
+                                reason == .habitIncomplete ? "Locked until: \(habit!.name)" :
+                                rule.blockMode == .habitAndLimit ? "Unlocked · \(max(0, limitMins - usedMins))/\(limitMins)m left today" :
+                                "Unlocked for today"
                             )
                             .font(.caption2)
-                            .foregroundColor(isLockedNow ? Color.cadenceTertiary : .secondary)
+                            .foregroundColor(isBanned || limitHit ? .red : (isLockedNow ? Color.cadenceTertiary : .secondary))
                         }
                         Spacer()
                         Toggle("", isOn: Binding(
                             get: { rule.enabled },
                             set: { wantOn in
+                                if wantOn && store.state.habits.isEmpty && rule.blockMode.usesHabit {
+                                    _ = store.updateAppBlockPolicy(appKey: rule.appKey, blockMode: .alwaysBan)
+                                }
                                 if !wantOn && store.isAppRuleActivelyLocked(rule.appKey) {
                                     openGuard()
                                 } else {
@@ -115,18 +126,58 @@ struct ShieldView: View {
                         .tint(Color.cadencePrimary)
                     }
 
-                    if rule.enabled && !store.state.habits.isEmpty {
-                        HStack(spacing: 8) {
-                            Button("Habit: \(habit?.name ?? "Pick")") {
-                                habitPickerRule = rule
+                    if rule.enabled {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                            ForEach([AppBlockMode.habitOnly, .habitAndLimit, .timeLimitOnly, .alwaysBan]) { mode in
+                                Button(mode.shortLabel) {
+                                    if !store.updateAppBlockPolicy(appKey: rule.appKey, blockMode: mode) {
+                                        openGuard()
+                                    }
+                                }
+                                .font(.caption2.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(rule.blockMode == mode ? (mode == .alwaysBan ? Color.red.opacity(0.25) : Color.cadencePrimary.opacity(0.24)) : Color.cadenceSurfaceVariant)
+                                .foregroundColor(rule.blockMode == mode ? (mode == .alwaysBan ? .red : Color.cadencePrimary) : .primary)
+                                .cornerRadius(8)
                             }
-                            .font(.caption)
-                            .buttonStyle(.bordered)
-                            .lineLimit(1)
+                        }
+
+                        if rule.blockMode.usesDailyLimit {
+                            HStack(spacing: 5) {
+                                Text("Cap:").font(.caption2).foregroundColor(.secondary)
+                                ForEach([15, 30, 45, 60, 90], id: \.self) { m in
+                                    Button("\(m)m") {
+                                        if !store.updateAppBlockPolicy(appKey: rule.appKey, dailyLimitMinutes: m) {
+                                            openGuard()
+                                        }
+                                    }
+                                    .font(.caption2.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 5)
+                                    .background(rule.dailyLimitMinutes == m ? Color.cadencePrimary.opacity(0.24) : Color.cadenceSurfaceVariant)
+                                    .cornerRadius(7)
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            if rule.blockMode.usesHabit && !store.state.habits.isEmpty {
+                                Button("Habit: \(habit?.name ?? "Pick")") {
+                                    habitPickerRule = rule
+                                }
+                                .font(.caption)
+                                .buttonStyle(.bordered)
+                                .lineLimit(1)
+                            } else {
+                                Text(isBanned ? "24/7 ban" : "Resets midnight")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
 
                             Spacer()
 
-                            Button(copiedLink == rule.appKey ? "Copied URL!" : "Copy URL") {
+                            Button(copiedLink == rule.appKey ? "Copied!" : "Copy URL") {
                                 UIPasteboard.general.string = rule.shortcutDeepLink
                                 copiedLink = rule.appKey
                             }
@@ -134,13 +185,16 @@ struct ShieldView: View {
                             .buttonStyle(.bordered)
 
                             Button("Test") {
+                                let previewOnly = reason == nil && rule.blockMode == .habitOnly
                                 store.activeBlockOverlay = ActiveBlockOverlayTarget(
                                     appKey: rule.appKey,
                                     appName: rule.appName,
                                     urlScheme: rule.urlScheme,
                                     habitId: rule.requiredHabitId,
                                     passExpired: false,
-                                    startInProof: false
+                                    startInProof: false,
+                                    blockReason: reason ?? (previewOnly ? .habitIncomplete : nil),
+                                    isPreview: previewOnly
                                 )
                             }
                             .font(.caption)
@@ -151,7 +205,7 @@ struct ShieldView: View {
                 }
                 .padding(14)
                 .background(Color.cadenceSurface)
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(isLockedNow ? Color.cadenceTertiary.opacity(0.6) : Color.cadenceOutline))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(isBanned ? Color.red.opacity(0.65) : (isLockedNow ? Color.cadenceTertiary.opacity(0.6) : Color.cadenceOutline)))
                 .cornerRadius(14)
             }
         }

@@ -178,19 +178,101 @@ struct CheckIn: Codable, Equatable {
     var proofVerifiedBy: String? = nil
 }
 
+enum AppBlockMode: String, Codable, CaseIterable, Identifiable {
+    case habitOnly = "HABIT_ONLY"
+    case habitAndLimit = "HABIT_AND_LIMIT"
+    case timeLimitOnly = "TIME_LIMIT_ONLY"
+    case alwaysBan = "ALWAYS_BAN"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .habitOnly: return "Habit gate"
+        case .habitAndLimit: return "Habit + limit"
+        case .timeLimitOnly: return "Time limit"
+        case .alwaysBan: return "Ban 24/7"
+        }
+    }
+
+    var usesHabit: Bool { self == .habitOnly || self == .habitAndLimit }
+    var usesDailyLimit: Bool { self == .habitAndLimit || self == .timeLimitOnly }
+
+    var strictRank: Int {
+        switch self {
+        case .habitOnly, .timeLimitOnly: return 1
+        case .habitAndLimit: return 2
+        case .alwaysBan: return 3
+        }
+    }
+}
+
+enum BlockReason: String, Codable {
+    case habitIncomplete
+    case dailyLimitReached
+    case alwaysBanned
+}
+
 struct AppBlockRule: Codable, Identifiable, Equatable {
-    var appKey: String
+    var appKey: String       // e.g. "instagram", "tiktok", "youtube", "x", "reddit", "snapchat"
     var appName: String
-    var urlScheme: String
+    var urlScheme: String    // e.g. "instagram://", "tiktok://", "youtube://"
     var requiredHabitId: String
     var enabled: Bool = false
     var blockedAttemptsToday: Int = 0
     var tempPassUntilEpochMs: Int64 = 0
+    var blockMode: AppBlockMode = .habitOnly
+    var dailyLimitMinutes: Int = 30
+    var usedTodayMs: Int64 = 0
 
     var id: String { appKey }
 
     var shortcutDeepLink: String {
         "cadence://block?app=\(appKey)"
+    }
+
+    init(
+        appKey: String,
+        appName: String,
+        urlScheme: String,
+        requiredHabitId: String,
+        enabled: Bool = false,
+        blockedAttemptsToday: Int = 0,
+        tempPassUntilEpochMs: Int64 = 0,
+        blockMode: AppBlockMode = .habitOnly,
+        dailyLimitMinutes: Int = 30,
+        usedTodayMs: Int64 = 0
+    ) {
+        self.appKey = appKey
+        self.appName = appName
+        self.urlScheme = urlScheme
+        self.requiredHabitId = requiredHabitId
+        self.enabled = enabled
+        self.blockedAttemptsToday = blockedAttemptsToday
+        self.tempPassUntilEpochMs = tempPassUntilEpochMs
+        self.blockMode = blockMode
+        self.dailyLimitMinutes = dailyLimitMinutes
+        self.usedTodayMs = usedTodayMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case appKey, appName, urlScheme, requiredHabitId, enabled
+        case blockedAttemptsToday, tempPassUntilEpochMs
+        case blockMode, dailyLimitMinutes, usedTodayMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        appKey = try c.decode(String.self, forKey: .appKey)
+        appName = try c.decode(String.self, forKey: .appName)
+        urlScheme = try c.decode(String.self, forKey: .urlScheme)
+        requiredHabitId = try c.decodeIfPresent(String.self, forKey: .requiredHabitId) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        blockedAttemptsToday = try c.decodeIfPresent(Int.self, forKey: .blockedAttemptsToday) ?? 0
+        tempPassUntilEpochMs = try c.decodeIfPresent(Int64.self, forKey: .tempPassUntilEpochMs) ?? 0
+        blockMode = try c.decodeIfPresent(AppBlockMode.self, forKey: .blockMode) ?? .habitOnly
+        dailyLimitMinutes = try c.decodeIfPresent(Int.self, forKey: .dailyLimitMinutes) ?? 30
+        usedTodayMs = try c.decodeIfPresent(Int64.self, forKey: .usedTodayMs) ?? 0
     }
 }
 
@@ -267,6 +349,8 @@ struct CadenceState: Codable, Equatable {
 
 let MAX_HABIT_NAME_LENGTH = 40
 
+// MARK: - Rank System (matches Android RankSystem.kt 1:1)
+
 struct RankTier: Identifiable, Equatable {
     let index: Int
     let name: String
@@ -313,6 +397,8 @@ enum RankSystem {
     }
 }
 
+// MARK: - Date & Analytics Helpers
+
 enum CadenceDate {
     private static let isoFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -336,6 +422,7 @@ enum CadenceDate {
     }
 
     static func isoWeekday(_ date: Date) -> Int {
+        // Calendar weekday: 1=Sun..7=Sat -> ISO 1=Mon..7=Sun
         let w = Calendar(identifier: .iso8601).component(.weekday, from: date)
         return w == 1 ? 7 : w - 1
     }
@@ -440,6 +527,8 @@ enum CadenceAnalytics {
         lifeYearsOnPhone(age: age, hoursPerDay: hoursPerDay) * 0.42
     }
 }
+
+// MARK: - Brand Palette (matches Android CadenceTheme)
 
 extension Color {
     init(hex: UInt, alpha: Double = 1.0) {

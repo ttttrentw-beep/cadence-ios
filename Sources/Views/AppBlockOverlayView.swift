@@ -11,35 +11,94 @@ struct AppBlockOverlayView: View {
     @State private var showBreakPassConfirm = false
     @State private var passBreathSecs = 3
 
-    private var habit: Habit? {
-        store.state.habits.first(where: { $0.id == target.habitId })
+    private var rule: AppBlockRule? {
+        store.state.appBlocks.first(where: { $0.appKey == target.appKey })
     }
 
-    private var isDone: Bool {
-        guard let habit else { return true }
-        return store.isCompleted(habit.id)
+    private var habit: Habit? {
+        let id = target.habitId.isEmpty ? (rule?.requiredHabitId ?? "") : target.habitId
+        return store.state.habits.first(where: { $0.id == id })
     }
+
+    private var activeReason: BlockReason? {
+        if let rule {
+            if let live = store.activeBlockReason(for: rule) { return live }
+            return target.isPreview ? target.blockReason : nil
+        }
+        return target.blockReason
+    }
+
+    private var isUnlocked: Bool { activeReason == nil }
 
     var body: some View {
+        let usedMins = Int((rule?.usedTodayMs ?? 0) / 60_000)
+        let limitMins = max(1, rule?.dailyLimitMinutes ?? 30)
+        let remMins = max(0, limitMins - usedMins)
+        let usesLimit = rule?.blockMode.usesDailyLimit == true
+
         ZStack {
             Color.cadenceBg.ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 18) {
                     Spacer(minLength: 24)
-                    Image(systemName: isDone ? "checkmark.circle.fill" : (target.passExpired ? "hourglass" : "lock.fill"))
+                    Image(systemName: isUnlocked ? "checkmark.circle.fill" : (activeReason == .alwaysBanned ? "nosign" : ((activeReason == .dailyLimitReached || target.passExpired) ? "hourglass" : "lock.fill")))
                         .font(.system(size: 52))
-                        .foregroundColor(isDone ? Color.cadencePrimary : Color.cadenceTertiary)
+                        .foregroundColor(isUnlocked ? Color.cadencePrimary : (activeReason == .alwaysBanned ? .red : Color.cadenceTertiary))
 
-                    Text(isDone ? "\(target.appName) is unlocked" : (target.passExpired ? "Your \(store.state.guardConfig.breakPassMinutes)-min \(target.appName) session ended" : "\(target.appName) is paused"))
-                        .font(.title2.bold())
-                        .multilineTextAlignment(.center)
+                    Text(
+                        isUnlocked ? "\(target.appName) is unlocked" :
+                        activeReason == .alwaysBanned ? "\(target.appName) is banned" :
+                        activeReason == .dailyLimitReached ? "Daily \(target.appName) limit reached" :
+                        target.passExpired ? "Your \(store.state.guardConfig.breakPassMinutes)-min \(target.appName) session ended" :
+                        "\(target.appName) is paused"
+                    )
+                    .font(.title2.bold())
+                    .multilineTextAlignment(.center)
 
-                    Text(isDone ? "Habit verified. Enjoy \(target.appName) guilt-free for the rest of today." : "Prove your linked habit first to unlock \(target.appName) for the rest of today.")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
+                    Text(
+                        isUnlocked && usesLimit ? "\(remMins) of \(limitMins) min remaining on \(target.appName) today. Pick a timed session below." :
+                        isUnlocked ? "Habit verified. Enjoy \(target.appName) guilt-free for the rest of today." :
+                        activeReason == .alwaysBanned ? "You outright banned \(target.appName) 24/7 to protect your time. No break passes or quick skips." :
+                        activeReason == .dailyLimitReached ? "You used \(usedMins) of your \(limitMins)-minute daily cap on \(target.appName). Resets automatically at midnight." :
+                        rule?.blockMode == .habitAndLimit ? "Prove your linked habit first to unlock your \(limitMins)-min daily budget on \(target.appName) (\(remMins)m left today)." :
+                        "Prove your linked habit first to unlock \(target.appName)."
+                    )
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
 
-                    if let habit, !isDone {
+                    if activeReason == .alwaysBanned || activeReason == .dailyLimitReached {
+                        if activeReason == .dailyLimitReached {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("Today's \(target.appName) budget").font(.caption).foregroundColor(.secondary)
+                                    Spacer()
+                                    Text("\(usedMins) / \(limitMins) min").font(.caption.monospaced().bold()).foregroundColor(.red)
+                                }
+                                ProgressView(value: min(1.0, Double(usedMins) / Double(limitMins))).tint(.red)
+                                Text("Daily caps stop endless scrolling even after you finish your habits.")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding()
+                            .background(Color.cadenceSurface)
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.cadenceTertiary.opacity(0.6)))
+                            .cornerRadius(16)
+                        }
+
+                        Button {
+                            store.recordDistractionResisted(appName: target.appName)
+                            store.activeBlockOverlay = nil
+                            onGoToToday()
+                        } label: {
+                            Text("Stay committed · Open Cadence (+15 XP)")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .fontWeight(.semibold)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color.cadencePrimary)
+                    } else if let habit, activeReason == .habitIncomplete {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Required habit").font(.caption).foregroundColor(.secondary)
                             Text(habit.name).font(.title3.bold())
@@ -58,7 +117,7 @@ struct AppBlockOverlayView: View {
                                 habit: habit,
                                 targetAppLabel: target.appName,
                                 onVerified: {
-                                    launchTargetAppAndClose()
+                                    if !usesLimit { launchTargetAppAndClose() } else { showProofGate = false }
                                 },
                                 onCancel: { showProofGate = false }
                             )
@@ -117,6 +176,45 @@ struct AppBlockOverlayView: View {
                                 }
                             }
                         }
+                    } else if usesLimit {
+                        let activePassLeftMs = max(0, (rule?.tempPassUntilEpochMs ?? 0) - store.nowMs())
+                        if activePassLeftMs > 0 {
+                            let activeMins = max(1, Int((activePassLeftMs + 59_999) / 60_000))
+                            VStack(spacing: 10) {
+                                Text("Budgeted session active · ~\(activeMins)m left in this pass (\(remMins)m remaining in daily cap).")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.center)
+                                Button {
+                                    launchTargetAppAndClose()
+                                } label: {
+                                    Text("Open \(target.appName)")
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 14)
+                                        .fontWeight(.semibold)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(Color.cadencePrimary)
+                            }
+                        } else {
+                            VStack(spacing: 10) {
+                                Text("Start a budgeted \(target.appName) session (\(remMins)m left today):")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                HStack(spacing: 8) {
+                                    ForEach([5, 10, 15].filter { $0 <= remMins } + (remMins > 0 && ![5, 10, 15].contains(remMins) ? [remMins] : []), id: \.self) { m in
+                                        Button("\(m)m") {
+                                            if store.startDailyBudgetSession(appKey: target.appKey, minutes: m) {
+                                                launchTargetAppAndClose()
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(Color.cadencePrimary)
+                                        .frame(maxWidth: .infinity)
+                                    }
+                                }
+                            }
+                        }
                     } else {
                         Button {
                             launchTargetAppAndClose()
@@ -140,7 +238,7 @@ struct AppBlockOverlayView: View {
             }
         }
         .onAppear {
-            if target.startInProof { showProofGate = true }
+            if target.startInProof && activeReason == .habitIncomplete { showProofGate = true }
         }
     }
 
@@ -189,6 +287,7 @@ struct AppBlockOverlayView: View {
     }
 }
 
+/// Friction Guard for Strict Mode unlock or temporary 3-minute Lock Override (Cooldown / Partner PIN / Timed Phrase)
 struct FrictionGuardView: View {
     @EnvironmentObject var store: CadenceStore
     let isLockOverride: Bool
@@ -238,6 +337,7 @@ struct FrictionGuardView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(Color.cadencePrimary)
 
+                    // Option 1: Cooldown
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Option 1 · Cooldown timer (\(guardCfg.cooldownMinutes) min)").font(.subheadline.bold())
                         if !cooldownStarted {
@@ -266,6 +366,7 @@ struct FrictionGuardView: View {
                     .background(Color.cadenceSurface)
                     .cornerRadius(14)
 
+                    // Option 2: Partner PIN
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Option 2 · Partner PIN").font(.subheadline.bold())
                         TextField("Enter partner PIN", text: $pinInput)
@@ -286,6 +387,7 @@ struct FrictionGuardView: View {
                     .background(Color.cadenceSurface)
                     .cornerRadius(14)
 
+                    // Option 3: Timed Commitment Phrase
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Option 3 · Type commitment phrase").font(.subheadline.bold())
                         Text("\"\(guardCfg.commitmentPhrase)\"")
