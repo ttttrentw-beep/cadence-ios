@@ -5,9 +5,12 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-ipa:
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - name: Checkout code
@@ -47,3 +50,15 @@ jobs:
           name: Cadence-iOS-v2.0-IPA
           path: Cadence-v2.0.ipa
           retention-days: 90
+
+      - name: Publish Cadence-v2.0.ipa to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v2.0 >/dev/null 2>&1; then
+            gh release upload v2.0 Cadence-v2.0.ipa --clobber
+          else
+            gh release create v2.0 Cadence-v2.0.ipa \
+              --title "Cadence iOS v2.0" \
+              --notes "Cadence iOS v2.0: 24/7 app bans, daily time limits, Habit + Daily Limit mode, and cross-platform Android/iPhone accountability & friend chat."
+          fi
