@@ -540,6 +540,71 @@ final class CadenceStore: ObservableObject {
                 st.activityFeed = Array((["Verified \(habit.name) (\(proofStatus.label))"] + st.activityFeed).prefix(15))
             }
         }
+        syncCloudSharedCheckIn(habitId: habitId, dateIso: day, completed: true)
+    }
+
+    private func syncCloudSharedCheckIn(habitId: String, dateIso: String, completed: Bool) {
+        let token = state.cloud.token
+        guard !token.isEmpty,
+              let sharedId = state.habits.first(where: { $0.id == habitId })?.cloudSharedHabitId else { return }
+        Task {
+            _ = try? await CadenceCloudApi.syncSharedHabitCheckIn(
+                token: token,
+                sharedHabitId: sharedId,
+                dayIso: dateIso,
+                completed: completed
+            )
+        }
+    }
+
+    func linkHabitToSharedCloud(habitId: String, sharedHabitId: Int) {
+        mutate { st in
+            st.habits = st.habits.map { h in
+                var copy = h
+                if copy.id == habitId { copy.cloudSharedHabitId = sharedHabitId }
+                return copy
+            }
+        }
+        if isCompleted(habitId, dateIso: todayIso()) {
+            syncCloudSharedCheckIn(habitId: habitId, dateIso: todayIso(), completed: true)
+        }
+    }
+
+    func unlinkSharedHabit(_ sharedHabitId: Int) {
+        mutate { st in
+            st.habits = st.habits.map { h in
+                var copy = h
+                if copy.cloudSharedHabitId == sharedHabitId { copy.cloudSharedHabitId = nil }
+                return copy
+            }
+        }
+    }
+
+    @discardableResult
+    func ensureLocalHabitForShared(
+        sharedHabitId: Int,
+        name: String,
+        goalType: String,
+        target: Int,
+        unit: String,
+        bucket: String,
+        schedule: String
+    ) -> Habit {
+        if let existing = state.habits.first(where: { $0.cloudSharedHabitId == sharedHabitId }) {
+            return existing
+        }
+        let parsedType = GoalType(rawValue: goalType) ?? .binary
+        let parsedBucket = TimeBucket(rawValue: bucket) ?? .anytime
+        let parsedSchedule = ScheduleKind(rawValue: schedule) ?? .daily
+        return addHabit(
+            name: name,
+            type: parsedType,
+            target: target,
+            unit: unit,
+            bucket: parsedBucket,
+            schedule: parsedSchedule,
+            cloudSharedHabitId: sharedHabitId
+        )
     }
 
     func savePendingProofTracker(_ tracker: PendingProofTracker) {
@@ -581,6 +646,7 @@ final class CadenceStore: ObservableObject {
                 addXp(&st, delta: -RankSystem.xpForHabitCompletion(habit.type, streak: 0))
             }
         }
+        syncCloudSharedCheckIn(habitId: habitId, dateIso: day, completed: isCompleted(habitId, dateIso: day))
     }
 
     func stepQuantitative(_ habitId: String, delta: Int, dateIso: String? = nil) {
@@ -614,6 +680,7 @@ final class CadenceStore: ObservableObject {
                 addXp(&st, delta: RankSystem.xpForHabitCompletion(habit.type, streak: streak))
             }
         }
+        syncCloudSharedCheckIn(habitId: habitId, dateIso: day, completed: isCompleted(habitId, dateIso: day))
     }
 
     func toggleTimerSession(_ habitId: String, dateIso: String? = nil) {
@@ -649,6 +716,9 @@ final class CadenceStore: ObservableObject {
                 st.activeTimer = ActiveTimerSession(habitId: habitId, dateIso: day, startedAtMs: now, baseElapsedSeconds: existingElapsed)
             }
         }
+        if isCompleted(habitId, dateIso: day) {
+            syncCloudSharedCheckIn(habitId: habitId, dateIso: day, completed: true)
+        }
     }
 
     func syncRunningTimerTick() {
@@ -680,6 +750,9 @@ final class CadenceStore: ObservableObject {
                     addXp(&st, delta: RankSystem.xpForHabitCompletion(habit.type, streak: streak))
                 }
             }
+        }
+        if done {
+            syncCloudSharedCheckIn(habitId: active.habitId, dateIso: active.dateIso, completed: true)
         }
     }
 
@@ -736,7 +809,15 @@ final class CadenceStore: ObservableObject {
     }
 
     @discardableResult
-    func addHabit(name: String, type: GoalType, target: Int, unit: String, bucket: TimeBucket, schedule: ScheduleKind) -> Habit {
+    func addHabit(
+        name: String,
+        type: GoalType,
+        target: Int,
+        unit: String,
+        bucket: TimeBucket,
+        schedule: ScheduleKind,
+        cloudSharedHabitId: Int? = nil
+    ) -> Habit {
         let id = "h-\(nowMs())-\(idCounter)"
         idCounter += 1
         let cleanName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(MAX_HABIT_NAME_LENGTH))
@@ -749,7 +830,8 @@ final class CadenceStore: ObservableObject {
             bucket: bucket,
             schedule: schedule,
             createdDateIso: todayIso(),
-            lastSlipEpochMs: type == .quitAbstain ? nowMs() : nil
+            lastSlipEpochMs: type == .quitAbstain ? nowMs() : nil,
+            cloudSharedHabitId: cloudSharedHabitId
         )
         mutate { st in
             st.habits.insert(h, at: 0)

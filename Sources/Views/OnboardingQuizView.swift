@@ -3,15 +3,16 @@ import SwiftUI
 struct OnboardingQuizView: View {
     @EnvironmentObject var store: CadenceStore
 
-    @State private var step = 0
+    @State private var step = 0 // 0=Guess, 1=Real Screen Time, 2=Shock Reveal, 3=Habits & Apps, 4=Live @username
     @State private var age: Double = 22
     @State private var guessedHours: Double = 3.0
     @State private var actualHours: Double = 5.2
     @State private var selectedStarterIds: Set<String> = ["h-workout", "h-read"]
     @State private var customHabits: [Habit] = []
     @State private var newHabitName = ""
-    @State private var selectedAppKeys: Set<String> = ["instagram"]
+    @State private var selectedAppKeys: Set<String> = []
 
+    // Step 4: Live @username
     @State private var displayName = ""
     @State private var usernameInput = ""
     @State private var usernameStatus: String? = nil
@@ -172,7 +173,7 @@ struct OnboardingQuizView: View {
                 Text(String(format: "%.1f years of your life", yearsSaved))
                     .font(.title2.bold())
                     .foregroundColor(Color.cadencePrimary)
-                Text("by locking distracting apps until you actually prove your daily habit with AI Photo Judge or a Friend Vouch.")
+                Text("by building daily streaks solo or with friends — and optionally pausing distracting apps until your habit is proved.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -185,7 +186,7 @@ struct OnboardingQuizView: View {
             Button {
                 withAnimation { step = 3 }
             } label: {
-                Text("Build my habit shield")
+                Text("Build my habits")
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
                     .fontWeight(.semibold)
@@ -256,9 +257,12 @@ struct OnboardingQuizView: View {
                 }
             }
 
-            Text("Apps to pause until habit is proved")
+            Text("Block apps? (Optional)")
                 .font(.headline)
                 .padding(.top, 6)
+            Text("Not required — leave empty if you just want to track habits solo or with friends.")
+                .font(.caption)
+                .foregroundColor(.secondary)
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 ForEach(store.state.appBlocks) { rule in

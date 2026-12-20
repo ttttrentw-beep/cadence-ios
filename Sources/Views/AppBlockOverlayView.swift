@@ -292,10 +292,11 @@ struct FrictionGuardView: View {
     @EnvironmentObject var store: CadenceStore
     let isLockOverride: Bool
 
+    private let phraseWaitSeconds = 600 // 10 minutes
     @State private var pinInput = ""
     @State private var phraseInput = ""
     @State private var feedback: String? = nil
-    @State private var phraseCountdown = 25
+    @State private var phraseCountdown = 600
     @State private var nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
 
     private var guardCfg: UninstallGuardConfig { store.state.guardConfig }
@@ -387,15 +388,32 @@ struct FrictionGuardView: View {
                     .background(Color.cadenceSurface)
                     .cornerRadius(14)
 
-                    // Option 3: Timed Commitment Phrase
+                    // Option 3: 10-Minute Commitment Phrase
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Option 3 · Type commitment phrase").font(.subheadline.bold())
+                        HStack {
+                            Text("Option 3 · Commitment phrase (10 min)").font(.subheadline.bold())
+                            Spacer()
+                            if phraseCountdown > 0 {
+                                Text(String(format: "%02d:%02d", phraseCountdown / 60, phraseCountdown % 60))
+                                    .font(.caption.monospaced().bold())
+                                    .foregroundColor(Color.cadenceTertiary)
+                            }
+                        }
+                        if phraseCountdown > 0 {
+                            ProgressView(value: Double(phraseWaitSeconds - phraseCountdown), total: Double(phraseWaitSeconds))
+                                .tint(Color.cadenceTertiary)
+                        }
                         Text("\"\(guardCfg.commitmentPhrase)\"")
                             .font(.caption)
                             .foregroundColor(.secondary)
                         TextField("Type exact phrase", text: $phraseInput)
                             .textFieldStyle(.roundedBorder)
-                        Button(phraseCountdown > 0 ? "Wait \(phraseCountdown)s before phrase unlock..." : (isLockOverride ? "Unlock 3-min edit pass" : "Unlock via phrase")) {
+                            .disabled(phraseCountdown > 0)
+                        Button(
+                            phraseCountdown > 0
+                                ? String(format: "Wait %02d:%02d before phrase unlock...", phraseCountdown / 60, phraseCountdown % 60)
+                                : (isLockOverride ? "Unlock 3-min edit pass" : "Unlock via phrase")
+                        ) {
                             if phraseInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == guardCfg.commitmentPhrase.lowercased() {
                                 performUnlock("Commitment phrase typed")
                             } else {
@@ -419,7 +437,7 @@ struct FrictionGuardView: View {
             }
         }
         .onAppear {
-            phraseCountdown = guardCfg.strictModeEnabled ? 45 : 25
+            phraseCountdown = phraseWaitSeconds
         }
         .task {
             while !Task.isCancelled {

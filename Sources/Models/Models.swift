@@ -161,6 +161,70 @@ struct Habit: Codable, Identifiable, Equatable {
     var reminderMinute: Int? = nil
     var isHidden: Bool = false
     var lastSlipEpochMs: Int64? = nil
+    var cloudSharedHabitId: Int? = nil
+
+    init(
+        id: String,
+        name: String,
+        type: GoalType = .binary,
+        target: Int = 1,
+        unit: String = "done",
+        bucket: TimeBucket = .morning,
+        schedule: ScheduleKind = .daily,
+        customDays: [Int] = [1, 3, 5],
+        weeklyTarget: Int = 3,
+        intervalDays: Int = 2,
+        createdDateIso: String = "",
+        reminderHour: Int? = nil,
+        reminderMinute: Int? = nil,
+        isHidden: Bool = false,
+        lastSlipEpochMs: Int64? = nil,
+        cloudSharedHabitId: Int? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.type = type
+        self.target = target
+        self.unit = unit
+        self.bucket = bucket
+        self.schedule = schedule
+        self.customDays = customDays
+        self.weeklyTarget = weeklyTarget
+        self.intervalDays = intervalDays
+        self.createdDateIso = createdDateIso
+        self.reminderHour = reminderHour
+        self.reminderMinute = reminderMinute
+        self.isHidden = isHidden
+        self.lastSlipEpochMs = lastSlipEpochMs
+        self.cloudSharedHabitId = cloudSharedHabitId
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, type, target, unit, bucket, schedule
+        case customDays, weeklyTarget, intervalDays, createdDateIso
+        case reminderHour, reminderMinute, isHidden, lastSlipEpochMs
+        case cloudSharedHabitId
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        type = try c.decodeIfPresent(GoalType.self, forKey: .type) ?? .binary
+        target = try c.decodeIfPresent(Int.self, forKey: .target) ?? 1
+        unit = try c.decodeIfPresent(String.self, forKey: .unit) ?? "done"
+        bucket = try c.decodeIfPresent(TimeBucket.self, forKey: .bucket) ?? .morning
+        schedule = try c.decodeIfPresent(ScheduleKind.self, forKey: .schedule) ?? .daily
+        customDays = try c.decodeIfPresent([Int].self, forKey: .customDays) ?? [1, 3, 5]
+        weeklyTarget = try c.decodeIfPresent(Int.self, forKey: .weeklyTarget) ?? 3
+        intervalDays = try c.decodeIfPresent(Int.self, forKey: .intervalDays) ?? 2
+        createdDateIso = try c.decodeIfPresent(String.self, forKey: .createdDateIso) ?? ""
+        reminderHour = try c.decodeIfPresent(Int.self, forKey: .reminderHour)
+        reminderMinute = try c.decodeIfPresent(Int.self, forKey: .reminderMinute)
+        isHidden = try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
+        lastSlipEpochMs = try c.decodeIfPresent(Int64.self, forKey: .lastSlipEpochMs)
+        cloudSharedHabitId = try c.decodeIfPresent(Int.self, forKey: .cloudSharedHabitId)
+    }
 }
 
 struct CheckIn: Codable, Equatable {

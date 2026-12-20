@@ -193,11 +193,12 @@ struct TodayView: View {
         let doneCount = scheduledForDay.filter { store.isCompleted($0.id, dateIso: selectedDateIso) }.count
         let score = CadenceAnalytics.compute30DayConsistency(state: store.state)
         let lockedCount = store.state.appBlocks.filter { $0.enabled && store.activeBlockReason(for: $0) != nil }.count
+        let anyEnabled = store.state.appBlocks.contains { $0.enabled }
         return HStack(spacing: 10) {
             miniStat("Done", "\(doneCount)/\(scheduledForDay.count)", highlight: false)
             miniStat("30d Score", store.state.checkIns.isEmpty ? "—" : "\(score)%", highlight: !store.state.checkIns.isEmpty)
             Button(action: onJumpToShield) {
-                miniStat("Shield", lockedCount > 0 ? "\(lockedCount) locked" : "Open", highlight: lockedCount > 0)
+                miniStat("Shield", lockedCount > 0 ? "\(lockedCount) locked" : (anyEnabled ? "Open" : "Optional"), highlight: lockedCount > 0)
             }
             .foregroundColor(.primary)
         }
@@ -299,6 +300,12 @@ struct TodayView: View {
                 HStack(spacing: 8) {
                     Label("\(streak)d", systemImage: "flame.fill").font(.caption2.monospaced()).foregroundColor(.secondary)
                     Text(habit.bucket.label).font(.caption2).foregroundColor(.secondary)
+                }
+
+                if habit.cloudSharedHabitId != nil {
+                    Label("Shared with friends", systemImage: "person.2.fill")
+                        .font(.caption2)
+                        .foregroundColor(Color.cadencePrimary)
                 }
 
                 if !unlocksApps.isEmpty {
@@ -418,6 +425,9 @@ struct HabitEditorSheet: View {
     @State private var unit = "min"
     @State private var bucket: TimeBucket = .morning
     @State private var schedule: ScheduleKind = .daily
+    @State private var availableFriends: [CloudFriendItem] = []
+    @State private var selectedFriendIds: Set<String> = []
+    @State private var saving = false
 
     var body: some View {
         NavigationStack {
@@ -461,6 +471,31 @@ struct HabitEditorSheet: View {
                             ForEach(ScheduleKind.allCases) { s in Text(s.label).tag(s) }
                         }
                     }
+
+                    if existing == nil && !availableFriends.isEmpty {
+                        Section {
+                            ForEach(availableFriends) { f in
+                                let picked = selectedFriendIds.contains(f.userId)
+                                Button {
+                                    if picked { selectedFriendIds.remove(f.userId) } else { selectedFriendIds.insert(f.userId) }
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading) {
+                                            Text(f.displayName).foregroundColor(.primary)
+                                            Text(f.username).font(.caption2).foregroundColor(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                                            .foregroundColor(picked ? Color.cadencePrimary : .secondary)
+                                    }
+                                }
+                            }
+                        } header: {
+                            Text("Do with friends (optional)")
+                        } footer: {
+                            Text("Pick friends to start this together — you can add more people anytime later in Friends → Shared. App blocking is not required.")
+                        }
+                    }
                 }
             }
             .navigationTitle(existing == nil ? "Add habit" : "Edit habit")
@@ -468,7 +503,7 @@ struct HabitEditorSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 if mode == 0 {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") {
+                        Button(saving ? "Saving..." : "Save") {
                             let clean = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(MAX_HABIT_NAME_LENGTH))
                             guard !clean.isEmpty else { return }
                             if var ex = existing {
@@ -479,12 +514,42 @@ struct HabitEditorSheet: View {
                                 ex.bucket = bucket
                                 ex.schedule = schedule
                                 store.updateHabit(ex)
+                                dismiss()
                             } else {
-                                store.addHabit(name: clean, type: type, target: target, unit: unit, bucket: bucket, schedule: schedule)
+                                let created = store.addHabit(name: clean, type: type, target: target, unit: unit, bucket: bucket, schedule: schedule)
+                                let friendIds = Array(selectedFriendIds)
+                                let token = store.state.cloud.token
+                                if !friendIds.isEmpty && !token.isEmpty {
+                                    saving = true
+                                    Task {
+                                        if let res = try? await CadenceCloudApi.createSharedHabit(
+                                            token: token,
+                                            name: created.name,
+                                            goalType: created.type.rawValue,
+                                            target: created.target,
+                                            unit: created.unit,
+                                            bucket: created.bucket.rawValue,
+                                            schedule: created.schedule.rawValue,
+                                            friendUserIds: friendIds
+                                        ), res.sharedHabitId > 0 {
+                                            store.linkHabitToSharedCloud(habitId: created.id, sharedHabitId: res.sharedHabitId)
+                                        }
+                                        saving = false
+                                        dismiss()
+                                    }
+                                } else {
+                                    dismiss()
+                                }
                             }
-                            dismiss()
                         }
-                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
+                    }
+                }
+            }
+            .task {
+                if existing == nil && !store.state.cloud.token.isEmpty {
+                    if let payload = try? await CadenceCloudApi.fetchFriends(token: store.state.cloud.token) {
+                        availableFriends = payload.friends
                     }
                 }
             }

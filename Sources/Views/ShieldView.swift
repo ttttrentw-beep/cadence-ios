@@ -56,9 +56,9 @@ struct ShieldView: View {
                     .font(.title2)
                     .foregroundColor(Color.cadencePrimary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Connect iOS Shortcuts App Blocker")
+                    Text("Connect iOS Shortcuts App Blocker (optional)")
                         .font(.subheadline.bold())
-                    Text("10-second Apple Shortcuts setup automatically redirects Instagram/TikTok into Cadence's Proof Gate (works on every iPhone with zero paid Apple entitlement).")
+                    Text("Not required for tracking habits or shared habits with friends — set this up in 10 seconds only if you turn on an app block below.")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.leading)
@@ -334,7 +334,7 @@ struct ShieldView: View {
             )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Strict Mode Friction Guard").font(.subheadline.bold())
-                    Text("Locks rules & Partner PIN behind cooldown, Partner PIN, or 45s commitment phrase")
+                    Text("Locks rules & Partner PIN behind cooldown, Partner PIN, or 10-min commitment phrase")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }

@@ -1,5 +1,7 @@
 import Foundation
 
+// MARK: - Shared API DTOs (100% compatible with cadence-habits-api.netlify.app & Android v1.9)
+
 struct UsernameCheckResponse: Codable {
     var valid: Bool = false
     var available: Bool = false
@@ -85,6 +87,94 @@ struct CloudFriendsPayload: Codable {
     var receivedToday: [CloudReceivedInteraction] = []
     var friendEvents: [CloudFriendActivityEvent] = []
     var pendingProofCount: Int = 0
+    var pendingSharedInviteCount: Int? = 0
+    var error: String? = nil
+}
+
+struct CloudSharedHabitMember: Codable, Identifiable {
+    var userId: String = ""
+    var username: String = ""
+    var displayName: String = ""
+    var status: String = "joined"
+    var doneToday: Bool = false
+    var streak: Int = 0
+    var isMe: Bool = false
+
+    var id: String { userId }
+}
+
+struct CloudSharedHabit: Codable, Identifiable {
+    var id: Int = 0
+    var name: String = ""
+    var goalType: String = "BINARY"
+    var target: Int = 1
+    var unit: String = "done"
+    var bucket: String = "ANYTIME"
+    var schedule: String = "DAILY"
+    var creatorId: String = ""
+    var creatorUsername: String = ""
+    var creatorDisplayName: String = ""
+    var groupStreak: Int = 0
+    var doneTodayCount: Int = 0
+    var memberCount: Int = 1
+    var myDoneToday: Bool = false
+    var members: [CloudSharedHabitMember] = []
+}
+
+struct CloudSharedHabitInvite: Codable, Identifiable {
+    var id: Int = 0
+    var name: String = ""
+    var goalType: String = "BINARY"
+    var target: Int = 1
+    var unit: String = "done"
+    var bucket: String = "ANYTIME"
+    var schedule: String = "DAILY"
+    var invitedByUsername: String = ""
+    var invitedByDisplayName: String = ""
+    var memberCount: Int = 1
+    var memberNames: [String] = []
+}
+
+struct CloudSharedHabitsResponse: Codable {
+    var joined: [CloudSharedHabit] = []
+    var invites: [CloudSharedHabitInvite] = []
+    var error: String? = nil
+}
+
+struct CloudSharedHabitCreateResponse: Codable {
+    var ok: Bool = false
+    var sharedHabitId: Int = 0
+    var name: String = ""
+    var goalType: String = "BINARY"
+    var target: Int = 1
+    var unit: String = "done"
+    var bucket: String = "ANYTIME"
+    var schedule: String = "DAILY"
+    var invitedCount: Int = 0
+    var error: String? = nil
+}
+
+struct CloudSharedHabitInviteResponse: Codable {
+    var ok: Bool = false
+    var addedCount: Int = 0
+    var message: String? = nil
+    var error: String? = nil
+}
+
+struct CloudSharedHabitSpec: Codable {
+    var id: Int = 0
+    var name: String = ""
+    var goalType: String = "BINARY"
+    var target: Int = 1
+    var unit: String = "done"
+    var bucket: String = "ANYTIME"
+    var schedule: String = "DAILY"
+}
+
+struct CloudSharedHabitRespondResponse: Codable {
+    var ok: Bool = false
+    var status: String = ""
+    var habit: CloudSharedHabitSpec? = nil
     var error: String? = nil
 }
 
@@ -216,6 +306,7 @@ enum CloudError: LocalizedError {
     }
 }
 
+/// Shared HTTPS client connecting iOS directly to the same Netlify + Postgres backend as Android.
 enum CadenceCloudApi {
     static let baseURL = "https://cadence-habits-api.netlify.app"
 
@@ -416,6 +507,77 @@ enum CadenceCloudApi {
             throw CloudError.message("Message cannot be empty.", 400)
         }
         return try await request("POST", path: "/api/chat/send", body: ["friendUserId": friendUserId, "body": clean], token: token)
+    }
+
+    static func fetchSharedHabits(token: String, dayIso: String) async throws -> CloudSharedHabitsResponse {
+        let q = dayIso.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? dayIso
+        return try await request("GET", path: "/api/shared-habits?dayIso=\(q)", body: nil, token: token)
+    }
+
+    static func createSharedHabit(
+        token: String,
+        name: String,
+        goalType: String,
+        target: Int,
+        unit: String,
+        bucket: String,
+        schedule: String,
+        friendUserIds: [String]
+    ) async throws -> CloudSharedHabitCreateResponse {
+        let clean = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(MAX_HABIT_NAME_LENGTH))
+        if clean.isEmpty {
+            throw CloudError.message("Habit name is required.", 400)
+        }
+        let body: [String: Any] = [
+            "name": clean,
+            "goalType": goalType,
+            "target": max(0, min(1000, target)),
+            "unit": String(unit.trimmingCharacters(in: .whitespacesAndNewlines).prefix(16)),
+            "bucket": bucket,
+            "schedule": schedule,
+            "friendUserIds": Array(Set(friendUserIds)).prefix(20).map { $0 },
+        ]
+        return try await request("POST", path: "/api/shared-habits/create", body: body, token: token)
+    }
+
+    static func inviteToSharedHabit(
+        token: String,
+        sharedHabitId: Int,
+        friendUserIds: [String] = [],
+        username: String = ""
+    ) async throws -> CloudSharedHabitInviteResponse {
+        let body: [String: Any] = [
+            "sharedHabitId": sharedHabitId,
+            "friendUserIds": Array(Set(friendUserIds)).prefix(20).map { $0 },
+            "username": cleanHandle(username),
+        ]
+        return try await request("POST", path: "/api/shared-habits/invite", body: body, token: token)
+    }
+
+    static func respondSharedHabit(
+        token: String,
+        sharedHabitId: Int,
+        action: String
+    ) async throws -> CloudSharedHabitRespondResponse {
+        let body: [String: Any] = [
+            "sharedHabitId": sharedHabitId,
+            "action": action,
+        ]
+        return try await request("POST", path: "/api/shared-habits/respond", body: body, token: token)
+    }
+
+    static func syncSharedHabitCheckIn(
+        token: String,
+        sharedHabitId: Int,
+        dayIso: String,
+        completed: Bool
+    ) async throws -> ApiBasicResponse {
+        let body: [String: Any] = [
+            "sharedHabitId": sharedHabitId,
+            "dayIso": String(dayIso.prefix(12)),
+            "completed": completed,
+        ]
+        return try await request("POST", path: "/api/shared-habits/checkin", body: body, token: token)
     }
 
     private static func request<T: Decodable>(
