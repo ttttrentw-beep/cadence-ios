@@ -300,12 +300,7 @@ struct FrictionGuardView: View {
     @State private var nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
 
     private var guardCfg: UninstallGuardConfig { store.state.guardConfig }
-    private var cooldownStarted: Bool { guardCfg.unlockRequestedAtMs > 0 }
-    private var totalCooldownMs: Int64 { Int64(guardCfg.cooldownMinutes) * 60_000 }
-    private var remainingMs: Int64 {
-        guard cooldownStarted else { return totalCooldownMs }
-        return max(0, totalCooldownMs - (nowMs - guardCfg.unlockRequestedAtMs))
-    }
+    private var cooldownStatus: CadenceStore.CooldownStatus { store.cooldownStatus(nowMs: nowMs) }
 
     var body: some View {
         ZStack {
@@ -341,21 +336,60 @@ struct FrictionGuardView: View {
                     // Option 1: Cooldown
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Option 1 · Cooldown timer (\(guardCfg.cooldownMinutes) min)").font(.subheadline.bold())
-                        if !cooldownStarted {
+                        switch cooldownStatus {
+                        case .idle, .expired:
+                            Text("Runs in the background for \(guardCfg.cooldownMinutes) min. Once finished, you have \(CadenceStore.cooldownClaimWindowMinutes) min to tap Unlock or the clock resets.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
                             Button("Start \(guardCfg.cooldownMinutes)-minute cooldown") {
+                                feedback = nil
                                 store.requestStrictModeCooldown()
                             }
                             .buttonStyle(.bordered)
                             .frame(maxWidth: .infinity)
-                        } else if remainingMs > 0 {
-                            let mins = remainingMs / 60_000
-                            let secs = (remainingMs % 60_000) / 1000
-                            Text(String(format: "Waiting out impulse · %02d:%02d left", mins, secs))
-                                .font(.caption.monospaced())
-                                .foregroundColor(Color.cadencePrimary)
-                        } else {
-                            Button("Cooldown complete · Unlock") {
-                                performUnlock("Cooldown completed")
+
+                        case .countingDown(let remMs, let totalMs):
+                            let mins = remMs / 60_000
+                            let secs = (remMs % 60_000) / 1000
+                            let elapsed = Double(max(0, totalMs - remMs))
+                            HStack {
+                                Text("Waiting out impulse")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Text(String(format: "%02d:%02d left", mins, secs))
+                                    .font(.caption.monospaced())
+                                    .foregroundColor(Color.cadencePrimary)
+                            }
+                            ProgressView(value: elapsed, total: Double(max(1, totalMs)))
+                                .tint(Color.cadencePrimary)
+                            Text("When finished, press Unlock within \(CadenceStore.cooldownClaimWindowMinutes) min or the timer resets to \(guardCfg.cooldownMinutes) min.")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+
+                        case .readyToClaim(let claimRemMs, let claimWinMs):
+                            let cMins = claimRemMs / 60_000
+                            let cSecs = (claimRemMs % 60_000) / 1000
+                            let urgentColor: Color = claimRemMs < 60_000 ? .red : Color.cadenceTertiary
+                            HStack {
+                                Text("Confirm before timer resets")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(urgentColor)
+                                Spacer()
+                                Text(String(format: "%02d:%02d left", cMins, cSecs))
+                                    .font(.caption.monospaced().bold())
+                                    .foregroundColor(urgentColor)
+                            }
+                            ProgressView(value: Double(max(0, claimRemMs)), total: Double(max(1, claimWinMs)))
+                                .tint(urgentColor)
+                            Button(isLockOverride ? "Cooldown complete · Unlock 3-min edit pass" : "Cooldown complete · Unlock Strict Mode") {
+                                let clickNow = store.nowMs()
+                                if store.isCooldownSatisfied(nowMs: clickNow) {
+                                    performUnlock("Cooldown completed")
+                                } else {
+                                    store.resetExpiredCooldownIfNeeded(nowMs: clickNow)
+                                    feedback = "Cooldown expired — Unlock wasn't pressed within \(CadenceStore.cooldownClaimWindowMinutes) min, so the clock reset."
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(Color.cadencePrimary)
@@ -438,11 +472,20 @@ struct FrictionGuardView: View {
         }
         .onAppear {
             phraseCountdown = phraseWaitSeconds
+            let current = store.nowMs()
+            nowMs = current
+            if store.resetExpiredCooldownIfNeeded(nowMs: current) {
+                feedback = "Cooldown expired — Unlock wasn't pressed within \(CadenceStore.cooldownClaimWindowMinutes) min, so the clock reset."
+            }
         }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                nowMs = store.nowMs()
+                let current = store.nowMs()
+                nowMs = current
+                if store.resetExpiredCooldownIfNeeded(nowMs: current) {
+                    feedback = "Cooldown expired — Unlock wasn't pressed within \(CadenceStore.cooldownClaimWindowMinutes) min, so the clock reset."
+                }
                 if phraseCountdown > 0 { phraseCountdown -= 1 }
             }
         }

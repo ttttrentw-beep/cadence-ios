@@ -334,7 +334,7 @@ struct ShieldView: View {
             )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Strict Mode Friction Guard").font(.subheadline.bold())
-                    Text("Locks rules & Partner PIN behind cooldown, Partner PIN, or 10-min commitment phrase")
+                    Text("Locks rules & Partner PIN behind cooldown (5-min claim window or resets), Partner PIN, or 10-min phrase")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }

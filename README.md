@@ -11,5 +11,18 @@ Native iOS 16+ SwiftUI companion to Cadence Android. Both Android and iPhone con
 
 ## How to Build the `.ipa` File (Free, No Mac Needed!)
 
-This repo includes a pre-configured **GitHub Actions macOS workflow** (`.github/workflows/build-ipa.yml`) that compiles `Cadence-v1.9.ipa` automatically on `macos-15`.
-Download the `Cadence-iOS-v1.9-IPA` artifact from the **Actions** tab and sideload onto any iPhone with **AltStore**, **SideStore**, **Sideloadly**, or **TrollStore**.
+Because Apple requires macOS + Xcode to compile ARM64 iOS `.ipa` binaries, this repo includes a pre-configured **GitHub Actions macOS workflow** (`.github/workflows/build-ipa.yml`):
+
+1. Create a free GitHub repository (public or private) and upload/push this `cadence-ios` folder to `main`.
+2. Open the repo's **Actions** tab on GitHub — the **Build Cadence iOS IPA** workflow runs automatically on a free macOS runner (~2 minutes).
+3. Download the **`Cadence-iOS-v1.9-IPA`** artifact (`Cadence-v1.9.ipa`).
+4. Sideload `Cadence-v1.9.ipa` onto any iPhone using **AltStore**, **SideStore**, **Sideloadly**, or **TrollStore**!
+
+## Building Locally on a Mac (Optional)
+
+```bash
+brew install xcodegen
+xcodegen generate
+open Cadence.xcodeproj
+```
+Select your iPhone and press **Run (⌘R)** in Xcode!

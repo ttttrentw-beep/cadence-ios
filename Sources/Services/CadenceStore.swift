@@ -950,8 +950,62 @@ final class CadenceStore: ObservableObject {
         mutate { st in st.guardConfig.partnerPin = pin }
     }
 
+    static let cooldownClaimWindowMinutes: Int = 5
+    static let cooldownClaimWindowMs: Int64 = Int64(cooldownClaimWindowMinutes) * 60_000
+
+    enum CooldownStatus: Equatable {
+        case idle
+        case countingDown(remainingMs: Int64, totalMs: Int64)
+        case readyToClaim(claimRemainingMs: Int64, claimWindowMs: Int64)
+        case expired
+    }
+
     func requestStrictModeCooldown() {
-        mutate { st in st.guardConfig.unlockRequestedAtMs = nowMs() }
+        let ts = nowMs()
+        mutate { st in
+            st.guardConfig.unlockRequestedAtMs = ts
+            st.activityFeed = Array((["Started \(st.guardConfig.cooldownMinutes)m unlock cooldown (\(Self.cooldownClaimWindowMinutes)m claim window)"] + st.activityFeed).prefix(15))
+        }
+    }
+
+    func cooldownStatus(nowMs overrideNow: Int64? = nil) -> CooldownStatus {
+        let req = state.guardConfig.unlockRequestedAtMs
+        guard req > 0 else { return .idle }
+        let totalMs = Int64(max(1, state.guardConfig.cooldownMinutes)) * 60_000
+        let current = overrideNow ?? nowMs()
+        let elapsedMs = current - req
+        if elapsedMs < 0 {
+            return .countingDown(remainingMs: totalMs, totalMs: totalMs)
+        }
+        if elapsedMs < totalMs {
+            return .countingDown(remainingMs: totalMs - elapsedMs, totalMs: totalMs)
+        }
+        let pastCooldownMs = elapsedMs - totalMs
+        if pastCooldownMs < Self.cooldownClaimWindowMs {
+            return .readyToClaim(
+                claimRemainingMs: Self.cooldownClaimWindowMs - pastCooldownMs,
+                claimWindowMs: Self.cooldownClaimWindowMs
+            )
+        }
+        return .expired
+    }
+
+    func isCooldownSatisfied(nowMs overrideNow: Int64? = nil) -> Bool {
+        if case .readyToClaim = cooldownStatus(nowMs: overrideNow) {
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    func resetExpiredCooldownIfNeeded(nowMs overrideNow: Int64? = nil) -> Bool {
+        let current = overrideNow ?? nowMs()
+        guard case .expired = cooldownStatus(nowMs: current) else { return false }
+        mutate { st in
+            st.guardConfig.unlockRequestedAtMs = 0
+            st.activityFeed = Array((["Cooldown expired (not pressed within \(Self.cooldownClaimWindowMinutes)m) — clock reset"] + st.activityFeed).prefix(15))
+        }
+        return true
     }
 
     func unlockStrictModeNow(method: String) {

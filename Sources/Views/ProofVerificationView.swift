@@ -11,14 +11,17 @@ struct ProofVerificationView: View {
     @State private var activeMethod: ProofMethod = .aiPhoto
     @State private var allowOfflineFallback = false
 
+    // Live camera state
     @State private var showCamera = false
     @State private var captured: CapturedProofPhoto? = nil
     @State private var proofNote = ""
 
+    // AI Judge state
     @State private var aiChecking = false
     @State private var aiRejection: AiProofVerifyResponse? = nil
     @State private var aiError: String? = nil
 
+    // Friend Vouch state
     @State private var cloudFriends: [CloudFriendItem] = []
     @State private var selectedFriendId: String? = nil
     @State private var loadingFriends = false
@@ -29,6 +32,7 @@ struct ProofVerificationView: View {
     @State private var partnerPinInput = ""
     @State private var partnerPinError: String? = nil
 
+    // Offline receipt timer
     @State private var receiptCountdown = 10
     @State private var verifiedSummary: String? = nil
 
